@@ -2,28 +2,23 @@
 /* RECEIPT-PARSE.JS - LECTURA ROBUSTA DE MONTOS */
 /* ========================================== */
 /*
-  Por qué existe este archivo
-  Cada impresora fiscal escribe los números a su manera:
-    - Formato "ve": punto para los miles y coma para los decimales  -> 2.781,70
-    - Formato "us": coma para los miles y punto para los decimales  -> 2,781.70
-  Si la IA convierte los números por su cuenta, puede equivocarse con los ticket del
-  segundo tipo (por ejemplo, leer "5,417" como 5,417 en vez de 5417), y todos los
-  precios salen 1000 veces más baratos. Por eso la IA ahora copia los montos como TEXTO,
-  tal como están impresos, y aquí se decide cómo leerlos.
+  Qué resuelve este archivo
+  Cada impresora fiscal escribe los tickets a su manera, y la IA puede equivocarse al agrupar los
+  números. Aquí no se confía en ninguna agrupación: se comprueba con la aritmética.
 
-  Cómo se decide
-  1. Si algún monto trae decimales con punto ("90.44") y ninguno con coma, el ticket es "us";
-     si trae decimales con coma ("1.201,50") y ninguno con punto, es "ve".
-  2. Si no hay pistas claras, se prueban los dos formatos y gana el que hace cuadrar la
-     aritmética (cantidad x precio = importe) y la suma de las líneas con el subtotal.
-  3. Si sigue empatado, se usa el formato habitual del país.
-
-  Cómo se verifica cada línea
-  Una línea queda "verificada" cuando cantidad x precio unitario = importe de la línea.
-  Las líneas que no cuadran se marcan y NO se comparten con la comunidad.
+  1. Formato numérico. Algunos tickets escriben 2.781,70 ("ve": punto para miles, coma para
+     decimales) y otros 2,781.70 ("us"). Se decide con pistas, con la aritmética y con el subtotal.
+  2. A qué producto pertenece cada renglón "N x precio". Puede ir ENCIMA o DEBAJO del producto: el
+     que multiplicado da el importe de un producto es el suyo. Si el ticket tiene una orientación
+     clara (por ejemplo, todos encima), un renglón de cálculo que no cuadra deja a su producto
+     "no verificado" en vez de adivinarse.
+  3. Cada línea se verifica: cantidad x precio unitario = importe. Lo que no cuadra NO se comparte.
 */
 
-const AMOUNT_TOLERANCE = { relative: 0.015, absolute: 0.05 };
+// Diferencia permitida entre cantidad x precio y el importe impreso. En los tickets reales la
+// diferencia máxima fue de 0,17 % (la cantidad impresa tiene 2 o 3 decimales y el importe se
+// redondea); se acepta hasta 0,6 %.
+const AMOUNT_TOLERANCE = { relative: 0.006, absolute: 0.05 };
 
 // Países donde lo habitual es la coma decimal (1.234,56)
 const DECIMAL_COMMA_COUNTRIES = [
@@ -42,10 +37,8 @@ const defaultAmountFormat = (country) =>
   DECIMAL_COMMA_COUNTRIES.includes(country) ? "ve" : "us";
 
 // Rango en el que suele estar el precio MEDIANO de un producto de supermercado en cada moneda
-// [mínimo, máximo]. Sirve para dos cosas: desempatar cuando todos los montos tienen la forma
-// "5,417" y no hay otra pista, y avisar cuando los precios leídos son imposibles (por ejemplo
-// 1.711 Bs en vez de 1.711.00 Bs, un error de escala de 1000). Ajusta estos valores si cambia la
-// moneda (por ejemplo, tras una reconversión).
+// [mínimo, máximo]. Sirve para desempatar el formato y para avisar de errores de escala de 1000.
+// Ajusta estos valores si cambia la moneda (por ejemplo, tras una reconversión).
 const PLAUSIBLE_UNIT_RANGE = {
   VES: [50, 2000000],
   COP: [500, 5000000],
@@ -133,8 +126,6 @@ function detectAmountFormat(
     ].forEach((v) => {
       if (typeof v === "string") texts.push(v);
     });
-  });
-  rawItems.forEach((item) => {
     [item?.calc_line_above, item?.calc_line_below].forEach((v) => {
       const match = typeof v === "string" ? v.match(CALC_LINE) : null;
       if (match) texts.push(match[2]);
@@ -175,6 +166,18 @@ function detectAmountFormat(
       if (unit !== null && total !== null) {
         checked += 1;
         if (amountsAgree(quantity, unit, total)) agree += 1;
+      } else if (total !== null) {
+        // Sin par propio: se prueban los renglones de cálculo vecinos
+        const candidates = [item?.calc_line_above, item?.calc_line_below]
+          .map((v) => parseCalcLine(v, format))
+          .filter(Boolean);
+        if (candidates.length) {
+          checked += 1;
+          if (
+            candidates.some((c) => amountsAgree(c.quantity, c.unitPrice, total))
+          )
+            agree += 1;
+        }
       }
     });
     let points = checked ? agree / checked : 0;
@@ -206,8 +209,10 @@ function detectAmountFormat(
 
 /**
  * Ajusta una línea con lo que se leyó de cantidad, precio unitario e importe.
- * @returns { quantity, unitPrice, verified }  verified: true = cuadra, false = no cuadra,
- *          null = no hay dos montos para comprobarlo.
+ * candidates: renglones "N x precio" vecinos: [{ side: "above"|"below", quantity, unitPrice }]
+ * @returns { quantity, unitPrice, verified, source }
+ *   verified: true = cuadra, false = no cuadra, null = no hay dos montos para comprobarlo.
+ *   source:   "own" | "above" | "below" | "derived" | "single" (de dónde salió la cantidad y el precio)
  */
 function reconcileLine(
   quantityRead,
@@ -221,52 +226,70 @@ function reconcileLine(
   const hasTotal = lineTotal !== null && lineTotal > 0;
 
   if (hasTotal) {
-    if (hasUnit && amountsAgree(quantity, unitPrice, lineTotal))
-      return { quantity, unitPrice, verified: true };
-
-    // La IA pudo tomar el renglón "N x precio" del producto vecino. Se prueban el renglón de
-    // arriba y el de abajo: el que multiplicado dé el importe de ESTE producto es el suyo.
+    if (hasUnit && amountsAgree(quantity, unitPrice, lineTotal)) {
+      return { quantity, unitPrice, verified: true, source: "own" };
+    }
+    // El renglón "N x precio" que multiplicado da el importe de ESTE producto es el suyo
     for (const candidate of candidates) {
       if (amountsAgree(candidate.quantity, candidate.unitPrice, lineTotal)) {
         return {
           quantity: candidate.quantity,
           unitPrice: candidate.unitPrice,
           verified: true,
+          source: candidate.side,
         };
       }
     }
   }
 
-  // Producto de una sola unidad (sin renglón "N x precio" encima) al que la IA le pegó el
-  // renglón del producto SIGUIENTE: la cantidad es 1 y el precio es el importe.
+  // Producto de una sola unidad al que la IA le pegó el renglón del producto SIGUIENTE
   if (hasTotal && borrowedFromNext)
-    return { quantity: 1, unitPrice: lineTotal, verified: null };
+    return {
+      quantity: 1,
+      unitPrice: lineTotal,
+      verified: null,
+      source: "single",
+    };
 
   if (hasUnit && hasTotal) {
     // La IA puso el importe de la línea como si fuera el precio de una unidad
     if (quantity > 1 && Math.abs(unitPrice - lineTotal) <= lineTotal * 0.01) {
-      return { quantity, unitPrice: lineTotal / quantity, verified: true };
+      return {
+        quantity,
+        unitPrice: lineTotal / quantity,
+        verified: true,
+        source: "derived",
+      };
     }
-
-    // La cantidad se leyó mal (por ejemplo, un "17" del nombre cortado "ATUN ... 17"):
-    // se deduce de los montos, solo si sale un número entero
+    // La cantidad se leyó mal (p. ej. el "17" de un nombre cortado): se deduce de los montos,
+    // solo si sale un entero casi exacto
     const implied = lineTotal / unitPrice;
     const rounded = Math.round(implied);
-    // Tolerancia estricta: una cantidad deducida debe ser un entero casi exacto (2,000; 3,001...)
     if (rounded >= 1 && Math.abs(implied - rounded) <= 0.03 + implied * 0.002) {
-      return { quantity: rounded, unitPrice, verified: true };
+      return {
+        quantity: rounded,
+        unitPrice,
+        verified: true,
+        source: "derived",
+      };
     }
-    return { quantity, unitPrice, verified: false };
+    return { quantity, unitPrice, verified: false, source: "own" };
   }
   if (hasTotal)
-    return { quantity, unitPrice: lineTotal / quantity, verified: null };
-  if (hasUnit) return { quantity, unitPrice, verified: null };
-  return { quantity, unitPrice: null, verified: false };
+    return {
+      quantity,
+      unitPrice: lineTotal / quantity,
+      verified: null,
+      source: "single",
+    };
+  if (hasUnit) return { quantity, unitPrice, verified: null, source: "own" };
+  return { quantity, unitPrice: null, verified: false, source: "own" };
 }
 
 /**
  * Convierte lo que devolvió la IA (montos como texto) en líneas con números fiables.
- * @returns { format, lines: [{ name, quantity, unitPrice, verified }], scaleSuspect, subtotal, total }
+ * @returns { format, orientation, lines: [{ name, lineTotal, quantity, unitPrice, verified, source }],
+ *            scaleSuspect, subtotal, total }
  */
 function parseReceiptLines(rawItems, rawSubtotal, rawTotal, country, currency) {
   const format = detectAmountFormat(
@@ -286,13 +309,20 @@ function parseReceiptLines(rawItems, rawSubtotal, rawTotal, country, currency) {
     );
     const total = parseAmountWith(item?.line_total ?? item?.lineTotal, format);
     const candidates = [
-      parseCalcLine(item?.calc_line_above, format),
-      parseCalcLine(item?.calc_line_below, format),
-    ].filter(Boolean);
+      {
+        side: "above",
+        ...(parseCalcLine(item?.calc_line_above, format) || {}),
+      },
+      {
+        side: "below",
+        ...(parseCalcLine(item?.calc_line_below, format) || {}),
+      },
+    ].filter((candidate) => candidate.quantity);
+
     // ¿Lo que la IA dio como cantidad y precio es, en realidad, el renglón de DEBAJO? Y el de arriba
     // no existe (null): entonces el producto era de una sola unidad.
     const quantityRead = parseQuantityText(item?.quantity);
-    const below = parseCalcLine(item?.calc_line_below, format);
+    const below = candidates.find((candidate) => candidate.side === "below");
     const borrowedFromNext = Boolean(
       item?.calc_line_above === null &&
       below &&
@@ -307,6 +337,32 @@ function parseReceiptLines(rawItems, rawSubtotal, rawTotal, country, currency) {
       ...reconcileLine(quantityRead, unit, total, candidates, borrowedFromNext),
     };
   });
+
+  // Orientación del ticket: ¿el renglón "N x precio" va encima o debajo de su producto?
+  const counts = { above: 0, below: 0 };
+  lines.forEach((line) => {
+    if (line.source === "above") counts.above += 1;
+    else if (line.source === "below") counts.below += 1;
+  });
+  const orientation =
+    counts.above > counts.below
+      ? "above"
+      : counts.below > counts.above
+        ? "below"
+        : null;
+
+  // Si el ticket tiene una orientación clara y a un producto le toca un renglón de cálculo que NO
+  // cuadra con su importe, algo se leyó mal: no se supone que era de una sola unidad.
+  if (orientation) {
+    lines.forEach((line, index) => {
+      if (line.verified === true) return;
+      const field =
+        orientation === "above"
+          ? rawItems[index]?.calc_line_above
+          : rawItems[index]?.calc_line_below;
+      if (parseCalcLine(field, format)) line.verified = false;
+    });
+  }
 
   // Dos productos DISTINTOS con exactamente la misma cantidad, precio e importe (con cantidad
   // distinta de 1) casi siempre significan que a uno se le copió el renglón del otro.
@@ -326,6 +382,7 @@ function parseReceiptLines(rawItems, rawSubtotal, rawTotal, country, currency) {
     if (indexes.length > 1 && names.size > 1)
       indexes.forEach((i) => (lines[i].verified = false));
   });
+
   // ¿Los precios leídos son imposibles para esta moneda? (típico error de escala de 1000)
   const scaleSuspect = !isPlausibleMedian(
     medianOf(lines.map((line) => line.unitPrice)),
@@ -333,6 +390,7 @@ function parseReceiptLines(rawItems, rawSubtotal, rawTotal, country, currency) {
   );
   return {
     format,
+    orientation,
     lines,
     scaleSuspect,
     subtotal: parseAmountWith(rawSubtotal, format),

@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.22";
+const APP_VERSION = "2026.11.23";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -618,7 +618,8 @@ function isNonProductLine(name) {
     /^bolsas? (verde|roja|azul|negra|amarilla|blanca|naranja|ecologica|reutilizable|plastica|logo)\b/.test(
       clean,
     ) ||
-    /^(redondeo|donacion|propina|servicio)\b/.test(clean)
+    /^(redondeo|donacion|propina|servicio)\b/.test(clean) ||
+    /\b(estacionamiento|parqueadero|parking)\b/.test(clean)
   );
 }
 
@@ -649,7 +650,15 @@ function normalizeReceiptData(raw) {
 
   // Precios imposibles para la moneda (típico error de escala de 1000): no se confía en ninguno
   const scaleSuspect = parsed.scaleSuspect || raw?.scale_suspect === true;
-  if (scaleSuspect) items.forEach((item) => (item.verified = false));
+  // El servidor compara la suma de los importes con el SUBTOTAL impreso: si no cuadra, la lectura
+  // tiene un producto de más o de menos o un precio mal leído, y no se confía en ninguna línea.
+  const notReliable = raw?.not_reliable === true;
+  if (scaleSuspect || notReliable)
+    items.forEach((item) => (item.verified = false));
+  const reconciliation =
+    raw?.reconciliation && typeof raw.reconciliation === "object"
+      ? raw.reconciliation
+      : null;
 
   const itemsSum = round2(
     items.reduce((sum, i) => sum + i.unitPrice * i.quantity, 0),
@@ -676,6 +685,8 @@ function normalizeReceiptData(raw) {
     subtotal,
     subtotalMismatch,
     scaleSuspect,
+    notReliable,
+    reconciliation,
     unverifiedCount: items.filter((item) => item.verified === false).length,
     total: parsed.total ?? itemsSum,
   };
@@ -751,8 +762,14 @@ function setAnalyzing(on) {
       );
       scanHintTimers.push(
         setTimeout(
-          () => (label.textContent = "Casi listo, un momento más"),
+          () => (label.textContent = "Verificando que las cuentas cuadren"),
           40000,
+        ),
+      );
+      scanHintTimers.push(
+        setTimeout(
+          () => (label.textContent = "Casi listo, un momento más"),
+          70000,
         ),
       );
     }
@@ -1112,12 +1129,23 @@ async function renderParallelTickets(receipt) {
     leftHtml += `<div class="ticket-row"><span>${escapeHtml(label)}</span><span>${escapeHtml(formatMoney(item.unitPrice * item.quantity))}</span></div>`;
   });
   leftHtml += `<hr class="ticket-divider"><p class="ticket-total">TOTAL: ${escapeHtml(formatMoney(receipt.total))}</p>`;
-  if (receipt.subtotalMismatch) {
+  if (
+    receipt.subtotalMismatch &&
+    !receipt.notReliable &&
+    !receipt.scaleSuspect
+  ) {
     leftHtml += `<p class="ticket-warning">⚠ La suma de los productos (${escapeHtml(formatMoney(receipt.itemsSum))}) no coincide con el subtotal del ticket (${escapeHtml(formatMoney(receipt.subtotal))}). Puede haber un producto o un precio mal leído.</p>`;
   }
   if (receipt.scaleSuspect) {
     leftHtml +=
       '<p class="ticket-warning">⚠ Los precios parecen mal leídos (son demasiado bajos o altos para tu moneda). No se compararán ni se compartirán con la comunidad: vuelve a escanear el ticket.</p>';
+  } else if (receipt.notReliable) {
+    const rec = receipt.reconciliation;
+    const detail =
+      rec && rec.subtotal
+        ? ` (suma leída ${escapeHtml(formatMoney(rec.sum))} frente al subtotal impreso ${escapeHtml(formatMoney(rec.subtotal))})`
+        : "";
+    leftHtml += `<p class="ticket-warning">⚠ Los importes leídos no suman lo que indica el ticket${detail}. Puede faltar un producto o haberse leído mal un precio, así que no se compararán ni se compartirán con la comunidad. Vuelve a escanear: estira el ticket, fotografíalo de frente y con buena luz.</p>`;
   } else if (receipt.unverifiedCount > 0) {
     leftHtml += `<p class="ticket-warning">⚠ ${receipt.unverifiedCount} producto(s) no se pudieron verificar (la cantidad por el precio no coincide con el importe). No se compararán ni se compartirán con la comunidad.</p>`;
   }
