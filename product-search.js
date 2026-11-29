@@ -277,15 +277,50 @@ function searchTokens(text) {
 }
 
 // "lentejas" ~ "lenteja", "tomates" ~ "tomate"
+const wordFormsCache = new Map();
+
 function wordForms(token) {
-  const forms = [token];
-  if (token.length > 3 && token.endsWith("s")) forms.push(token.slice(0, -1));
-  if (token.length > 4 && token.endsWith("es")) forms.push(token.slice(0, -2));
+  let forms = wordFormsCache.get(token);
+  if (!forms) {
+    forms = [token];
+    if (token.length > 3 && token.endsWith("s")) forms.push(token.slice(0, -1));
+    if (token.length > 4 && token.endsWith("es"))
+      forms.push(token.slice(0, -2));
+    if (wordFormsCache.size > 50000) wordFormsCache.clear();
+    wordFormsCache.set(token, forms);
+  }
   return forms;
+}
+
+// ¿Se diferencian en una sola letra (sustituida, de más o de menos)? Sin crear tablas: es mucho
+// más rápido, y es el caso más frecuente en la búsqueda.
+function withinOneEdit(a, b) {
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < la && j < lb) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++edits > 1) return false;
+    if (la > lb) i++;
+    else if (lb > la) j++;
+    else {
+      i++;
+      j++;
+    }
+  }
+  return edits + (la - i) + (lb - j) <= 1;
 }
 
 function editDistanceWithin(a, b, maxDistance) {
   if (Math.abs(a.length - b.length) > maxDistance) return false;
+  if (maxDistance === 1) return withinOneEdit(a, b);
   let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const current = [i];
@@ -408,6 +443,107 @@ function rankProducts(query, { limit = 8, catalog = initialCatalogData } = {}) {
     results.push({ product: entry.product, score, coverage });
   }
   return results.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/**
+ * Ordena nombres de productos (por ejemplo, los que salen de los recibos de la comunidad) según
+ * lo que escribió la persona. Mismo criterio que rankProducts: cuántas palabras coinciden y qué
+ * tan bien (plural, prefijo, errores de tipeo).
+ * @returns {{name: string, coverage: number, score: number}[]}
+ */
+// Las palabras de cada nombre se calculan una sola vez y se guardan: así buscar entre miles de
+// nombres sigue siendo rápido en un celular.
+const nameTokenCache = new Map();
+
+function cachedNameTokens(name) {
+  let entry = nameTokenCache.get(name);
+  if (!entry) {
+    if (nameTokenCache.size > 20000) nameTokenCache.clear();
+    const tokens = searchTokens(name);
+    entry = { tokens, set: new Set(tokens), head: new Set(tokens.slice(0, 1)) };
+    nameTokenCache.set(name, entry);
+  }
+  return entry;
+}
+
+function rankNames(query, names, { limit = 12 } = {}) {
+  const tokens = searchTokens(query);
+  if (tokens.length === 0) return [];
+  const results = [];
+
+  for (const name of names) {
+    const { tokens: nameTokens, set: tokenSet, head } = cachedNameTokens(name);
+    if (nameTokens.length === 0) continue;
+    let sum = 0;
+    let matched = 0;
+    tokens.forEach((token, i) => {
+      const score = tokenScore(token, tokenSet, i === tokens.length - 1);
+      if (score >= 0.6) matched += 1;
+      sum += score;
+    });
+    if (matched === 0) continue;
+    if (tokens.length >= 2 && matched < Math.ceil(tokens.length / 2)) continue;
+
+    const coverage = sum / tokens.length;
+    const isHead = tokenScore(tokens[0], head, tokens.length === 1) >= 0.8;
+    results.push({
+      name,
+      coverage,
+      score: coverage * 100 + (isHead ? 6 : 0) - nameTokens.length * 0.1,
+    });
+  }
+  return results.sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+/**
+ * Productos que se consultarán para una búsqueda: los que aparecen en recibos de la comunidad
+ * (seguro tienen precios) y las variedades del catálogo (pueden tener registros más antiguos).
+ * @returns {{name: string, relevance: number, basic: boolean}[]}
+ */
+function buildSearchCandidates(
+  query,
+  communityKeys,
+  { catalogLimit = 5, communityLimit = 10 } = {},
+) {
+  const candidates = new Map();
+  rankNames(query, communityKeys, { limit: communityLimit }).forEach((r) =>
+    candidates.set(r.name, {
+      name: r.name,
+      relevance: r.coverage,
+      basic: false,
+    }),
+  );
+  rankProducts(query, { limit: catalogLimit }).forEach((r) => {
+    const previous = candidates.get(r.product.name);
+    candidates.set(r.product.name, {
+      name: r.product.name,
+      relevance: Math.max(previous?.relevance ?? 0, r.coverage),
+      basic: Boolean(r.product.basic),
+    });
+  });
+  return [...candidates.values()];
+}
+
+/**
+ * Orden de los resultados: primero los que TIENEN precios (más parecidos y con más registros) y
+ * después, solo unos pocos, los que todavía no tienen registros.
+ * @param rows [{ name, relevance, offers: [] }]
+ */
+function orderSearchRows(rows, { maxWithOffers = 10, maxWithout = 3 } = {}) {
+  const withOffers = rows
+    .filter((row) => row.offers.length > 0)
+    .sort(
+      (a, b) => b.relevance - a.relevance || b.offers.length - a.offers.length,
+    );
+  const withoutOffers = rows
+    .filter((row) => row.offers.length === 0)
+    .sort((a, b) => b.relevance - a.relevance);
+  const emptyLimit =
+    withOffers.length > 0 ? Math.min(2, maxWithout) : maxWithout;
+  return [
+    ...withOffers.slice(0, maxWithOffers),
+    ...withoutOffers.slice(0, emptyLimit),
+  ];
 }
 
 /* ---------- Sugerencias para la lista ---------- */

@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.24";
+const APP_VERSION = "2026.11.25";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -910,7 +910,7 @@ const offersCache = new Map();
 // Índice de los nombres de producto que ya existen en recibos de la comunidad. Sirve para
 // reconocer que "cer flips dulce de leche bo" (una tienda) y "cer flips dulce de leche
 // bolsa" (otra) son el mismo producto. Se carga una vez por sesión y se reutiliza.
-const communityKeyIndex = { promise: null, loadedAt: 0 };
+const communityKeyIndex = { promise: null, loadedAt: 0, keys: [] };
 // Recibos recientes de la comunidad: se leen una sola vez y sirven para el índice de nombres
 // de producto y para los precios destacados de la semana.
 const communityData = { promise: null, loadedAt: 0 };
@@ -1002,6 +1002,7 @@ function loadCommunityKeyIndex() {
           return;
         receipt.itemKeys.forEach((key) => keys.add(key));
       });
+      communityKeyIndex.keys = [...keys]; // la búsqueda de precios usa esta lista completa
       if (typeof Fuse === "undefined") return null;
       return new Fuse(
         [...keys].map((name) => ({ name })),
@@ -1025,6 +1026,12 @@ function loadCommunityKeyIndex() {
 }
 
 // Nombres parecidos ya guardados por la comunidad (sin repetir el mismo y con medidas compatibles)
+// Todos los nombres de producto que aparecen en los recibos recientes de la comunidad
+async function loadCommunityKeyList() {
+  await loadCommunityKeyIndex();
+  return communityKeyIndex.keys || [];
+}
+
 async function similarCommunityKeys(text, limit = 3) {
   const fuse = await loadCommunityKeyIndex();
   const clean = normalizeName(text);
@@ -1851,28 +1858,28 @@ async function runProductSearch() {
   const days = Number($("filter-time").value) || SETTINGS.compareDays;
   const cleaned = normalizeName(query);
 
-  // Primero lo más específico y, a igualdad, lo más popular (la canasta básica va primero)
-  const ranked =
-    typeof rankProducts === "function" ? rankProducts(query, { limit: 8 }) : [];
+  // Candidatos: productos que aparecen en recibos de la comunidad (seguro tienen precios) y
+  // variedades del catálogo (pueden tener registros más antiguos)
+  const communityKeys = await loadCommunityKeyList();
+  let candidates = buildSearchCandidates(query, communityKeys);
+  if (candidates.length === 0 && cleaned)
+    candidates = [{ name: cleaned, relevance: 1, basic: false }];
   const basicNames = new Set(
-    ranked.filter((r) => r.product.basic).map((r) => r.product.name),
+    candidates.filter((c) => c.basic).map((c) => c.name),
   );
-  let names = ranked.map((r) => r.product.name);
-  // También productos que solo existen en recibos de la comunidad (fuera del catálogo)
-  const communityNames = await similarCommunityKeys(cleaned, 5);
-  names = [...new Set([...names, ...communityNames])].slice(0, 8);
-  if (names.length === 0 && cleaned) names = [cleaned];
 
-  const rows = await Promise.all(
-    names.map(async (name) => {
-      const offers = filterOffers(await fetchOffersForProduct(name), {
+  const found = await Promise.all(
+    candidates.map(async (candidate) => {
+      const offers = filterOffers(await fetchOffersForProduct(candidate.name), {
         scope,
         days,
       });
-      return { name, offers };
+      return { name: candidate.name, relevance: candidate.relevance, offers };
     }),
   );
   if (token !== searchToken) return; // llegó una búsqueda más reciente
+  // Primero los que tienen precios y, al final, pocos sin registros
+  const rows = orderSearchRows(found);
 
   let html = "";
   rows.forEach(({ name, offers }, index) => {
