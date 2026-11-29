@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.23";
+const APP_VERSION = "2026.11.24";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -635,6 +635,12 @@ function normalizeReceiptData(raw) {
     AppState.country,
     AppState.currency,
   );
+  // El servidor ya comprobó cada línea con los renglones originales del ticket (que la app no ve):
+  // su resultado manda. true = cuadra, false = no cuadra, null = no hay dos montos que comprobar.
+  parsed.lines.forEach((line, index) => {
+    const flag = list[index]?.verified;
+    if (flag === true || flag === false || flag === null) line.verified = flag;
+  });
   const items = parsed.lines
     .filter(
       (line) => line.name && line.unitPrice !== null && line.unitPrice > 0,
@@ -650,11 +656,18 @@ function normalizeReceiptData(raw) {
 
   // Precios imposibles para la moneda (típico error de escala de 1000): no se confía en ninguno
   const scaleSuspect = parsed.scaleSuspect || raw?.scale_suspect === true;
-  // El servidor compara la suma de los importes con el SUBTOTAL impreso: si no cuadra, la lectura
-  // tiene un producto de más o de menos o un precio mal leído, y no se confía en ninguna línea.
+  if (scaleSuspect) items.forEach((item) => (item.verified = false));
+
+  // El servidor compara la suma de los importes con el SUBTOTAL impreso. Si no cuadra, hay un
+  // producto de más o de menos o un precio mal leído, pero NO se sabe dónde. Por eso:
+  //  - las líneas comprobadas (cantidad x precio = importe) siguen siendo fiables: se comparan y se comparten;
+  //  - las que solo tienen un importe y no se pueden comprobar se comparan, pero NO se comparten.
   const notReliable = raw?.not_reliable === true;
-  if (scaleSuspect || notReliable)
-    items.forEach((item) => (item.verified = false));
+  items.forEach((item) => {
+    item.shareable =
+      item.verified === true ||
+      (item.verified === null && !notReliable && !scaleSuspect);
+  });
   const reconciliation =
     raw?.reconciliation && typeof raw.reconciliation === "object"
       ? raw.reconciliation
@@ -688,6 +701,11 @@ function normalizeReceiptData(raw) {
     notReliable,
     reconciliation,
     unverifiedCount: items.filter((item) => item.verified === false).length,
+    unconfirmedCount: items.filter(
+      (item) => item.verified !== false && item.shareable === false,
+    ).length,
+    reading:
+      raw?.reading && typeof raw.reading === "object" ? raw.reading : null,
     total: parsed.total ?? itemsSum,
   };
 }
@@ -706,14 +724,18 @@ function processReceiptItems(items) {
       quantity: item.quantity,
       unitPrice: item.unitPrice,
       verified: item.verified,
+      shareable: item.shareable,
     };
   });
 }
 
-// Solo se comparten con la comunidad las líneas cuya cuenta cuadra (o que no se pueden comprobar).
-// Una línea que NO cuadra casi siempre tiene un número mal leído y contaminaría los precios.
+// Solo se comparten con la comunidad las líneas cuya cuenta cuadra, o las que no se pueden comprobar
+// cuando el ticket completo sí suma su subtotal. Una línea que NO cuadra casi siempre tiene un
+// número mal leído y contaminaría los precios.
 const shareableItems = (receipt) =>
-  receipt.processedItems.filter((item) => item.verified !== false);
+  receipt.processedItems.filter(
+    (item) => item.verified !== false && item.shareable !== false,
+  );
 
 // Animación translúcida sobre la foto mientras la IA lee el ticket
 let scanHintTimers = [];
@@ -1139,15 +1161,32 @@ async function renderParallelTickets(receipt) {
   if (receipt.scaleSuspect) {
     leftHtml +=
       '<p class="ticket-warning">⚠ Los precios parecen mal leídos (son demasiado bajos o altos para tu moneda). No se compararán ni se compartirán con la comunidad: vuelve a escanear el ticket.</p>';
-  } else if (receipt.notReliable) {
-    const rec = receipt.reconciliation;
-    const detail =
-      rec && rec.subtotal
-        ? ` (suma leída ${escapeHtml(formatMoney(rec.sum))} frente al subtotal impreso ${escapeHtml(formatMoney(rec.subtotal))})`
-        : "";
-    leftHtml += `<p class="ticket-warning">⚠ Los importes leídos no suman lo que indica el ticket${detail}. Puede faltar un producto o haberse leído mal un precio, así que no se compararán ni se compartirán con la comunidad. Vuelve a escanear: estira el ticket, fotografíalo de frente y con buena luz.</p>`;
-  } else if (receipt.unverifiedCount > 0) {
-    leftHtml += `<p class="ticket-warning">⚠ ${receipt.unverifiedCount} producto(s) no se pudieron verificar (la cantidad por el precio no coincide con el importe). No se compararán ni se compartirán con la comunidad.</p>`;
+  } else {
+    if (receipt.notReliable) {
+      const rec = receipt.reconciliation;
+      const detail =
+        rec && rec.subtotal
+          ? ` (suma leída ${escapeHtml(formatMoney(rec.sum))} · subtotal impreso ${escapeHtml(formatMoney(rec.subtotal))})`
+          : "";
+      const shared = shareableItems({ processedItems: receipt.items }).length;
+      leftHtml += `<p class="ticket-warning">⚠ Los importes leídos no suman el subtotal impreso${detail}. Se comparan todos los productos, pero solo se comparten con la comunidad los ${shared} cuya cantidad por precio se pudo comprobar. Si ves un precio mal leído, vuelve a escanear: estira el ticket y fotografíalo de frente.</p>`;
+    }
+    if (receipt.unverifiedCount > 0) {
+      leftHtml += `<p class="ticket-warning">⚠ ${receipt.unverifiedCount} producto(s) no se pudieron verificar (la cantidad por el precio no coincide con el importe). No se compararán ni se compartirán con la comunidad.</p>`;
+    }
+  }
+  // Detalle técnico: qué devolvió la IA, para poder entender un error sin abrir los registros
+  const reading = receipt.reading;
+  if (
+    reading &&
+    (receipt.notReliable || receipt.scaleSuspect || receipt.unverifiedCount > 0)
+  ) {
+    const list = (rows) =>
+      (rows || []).map((row) => `<li>${escapeHtml(row)}</li>`).join("");
+    leftHtml += `<details class="ticket-debug"><summary>Detalle técnico (para soporte)</summary>
+      <p>Lecturas: ${escapeHtml(reading.passes ?? 1)} · renglones: ${escapeHtml(reading.rows ?? "-")} · productos: ${escapeHtml(reading.products ?? "-")} · sueltos: ${escapeHtml(reading.loose ?? 0)} · emparejados por orden: ${escapeHtml(reading.aligned ?? 0)} · formato: ${escapeHtml(reading.format ?? "-")} · orientación: ${escapeHtml(reading.orientation || "-")} · versión: ${escapeHtml(APP_VERSION)}</p>
+      <p>Primeros renglones recibidos:</p><ol>${list(reading.sample)}</ol>
+      ${reading.looseSample && reading.looseSample.length ? `<p>Renglones sueltos:</p><ol>${list(reading.looseSample)}</ol>` : ""}</details>`;
   }
   leftContainer.innerHTML = leftHtml;
 

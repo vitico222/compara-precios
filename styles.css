@@ -1853,3 +1853,21 @@ a.logo-container {
     margin-bottom: 1rem;
   }
 }
+
+.ticket-debug {
+  margin-top: 0.6rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.ticket-debug summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ticket-debug ol {
+  margin: 0.3rem 0 0.4rem 1.1rem;
+  padding: 0;
+  word-break: break-word;
+}
