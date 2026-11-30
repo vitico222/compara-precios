@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.25";
+const APP_VERSION = "2026.11.26";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -143,6 +143,10 @@ function toNumber(value) {
 }
 
 const round2 = (n) => Math.round(n * 100) / 100;
+// La "canasta básica" de este catálogo es la venezolana (adaptación de la del Cendas-FVM): solo en
+// Venezuela se llama así. En los demás países las mismas sugerencias se presentan como "frecuentes".
+const showsBasket = () => AppState.country === "VE";
+
 const formatMoney = (n) => `${Number(n).toFixed(2)} ${AppState.currency}`;
 const formatQuantity = (q) => String(Number(Number(q).toFixed(3)));
 
@@ -1440,7 +1444,8 @@ function currentShoppingSegment() {
   return (parts[parts.length - 1] || "").trim();
 }
 
-function chipHtml(value, basic) {
+function chipHtml(value, basicProduct) {
+  const basic = basicProduct && showsBasket();
   const label = `${basic ? "★ " : ""}${value}`;
   return `<button type="button" class="chip${basic ? " chip-basic" : ""}" data-add="${escapeHtml(value)}">${escapeHtml(label)}</button>`;
 }
@@ -1465,9 +1470,15 @@ function renderShoppingSuggestions() {
       exclude: inList,
     });
     const toggle = `<button type="button" class="chip-toggle" data-toggle-canasta>${
-      suggestionsExpanded ? "Ver menos" : "Ver los 60"
+      suggestionsExpanded
+        ? "Ver menos"
+        : showsBasket()
+          ? "Ver los 60"
+          : "Ver todos"
     }</button>`;
-    html = `<div class="suggestions-head"><span class="suggestions-title">Canasta básica</span>${toggle}</div>`;
+    html = `<div class="suggestions-head"><span class="suggestions-title">${
+      showsBasket() ? "Canasta básica" : "Productos frecuentes"
+    }</span>${toggle}</div>`;
     if (!suggestionsExpanded) {
       html += `<div class="chip-list">${items.map((item) => chipHtml(item.value, false)).join("")}</div>`;
     } else {
@@ -1591,7 +1602,7 @@ function priceDetailHtml(detail) {
   const others = stores.slice(1, 5);
   const place = [top.city, top.state].filter(Boolean).join(", ");
   const tags = [
-    detail.basic ? "★ Canasta básica" : "",
+    detail.basic && showsBasket() ? "★ Canasta básica" : "",
     prettyProductName(SCOPE_LABELS[detail.scope] || ""),
   ]
     .filter(Boolean)
@@ -1887,7 +1898,7 @@ async function runProductSearch() {
     if (offers.length === 0) {
       html += resultCardHtml(
         name,
-        basicNames.has(name) ? "★ Canasta básica" : "",
+        basicNames.has(name) && showsBasket() ? "★ Canasta básica" : "",
         '<span class="price-empty">📍 Sin registros con estos filtros</span>',
       );
       return;
@@ -1895,7 +1906,7 @@ async function runProductSearch() {
     const best = pickBestOffer(offers);
     html += resultCardHtml(
       name,
-      `${basicNames.has(name) ? "★ Canasta básica · " : ""}${offers.length} registro(s) · ${SCOPE_LABELS[scope]}`,
+      `${basicNames.has(name) && showsBasket() ? "★ Canasta básica · " : ""}${offers.length} registro(s) · ${SCOPE_LABELS[scope]}`,
       `📍 Mejor precio: <strong>${escapeHtml(formatMoney(best.price))}</strong> c/u en ${escapeHtml(storeLabel(best))}`,
       "",
       registerPriceDetail(
@@ -2051,7 +2062,7 @@ function topFirstCardHtml(item, detailId) {
     ${topSavingPill(item)}
     ${topBarHtml(item)}
     <div class="top-meta">${item.count} registros · ${item.storeCount} comercios · ${escapeHtml(daysAgoLabel(item.best.date))}</div>
-    ${item.basic ? '<span class="top-basic">★ Canasta básica</span>' : ""}
+    ${item.basic && showsBasket() ? '<span class="top-basic">★ Canasta básica</span>' : ""}
   </article>`;
 }
 

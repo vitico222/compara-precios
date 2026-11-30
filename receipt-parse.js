@@ -48,6 +48,14 @@ const PLAUSIBLE_UNIT_RANGE = {
   PEN: [0.5, 1000],
   USD: [0.3, 500],
   EUR: [0.3, 500],
+  BOB: [2, 2000],
+  CRC: [300, 200000],
+  DOP: [20, 20000],
+  GTQ: [1, 2000],
+  HNL: [5, 5000],
+  NIO: [5, 8000],
+  PYG: [1000, 3000000],
+  UYU: [10, 20000],
 };
 
 function medianOf(values) {
@@ -89,7 +97,7 @@ function parseQuantityText(value) {
 }
 
 // Renglón de cálculo impreso aparte: "2x Bs 1.195,77", "0.67xBs 9.152,21", "3 X Bs 2.781,70"
-const CALC_LINE = /(\d[\d.,]*)\s*[xX×]\s*(?:Bs\.?|US\$|\$)?\s*(\d[\d.,]*)/;
+const CALC_LINE = /(\d[\d.,]*)\s*[xX×]\s*(?:[A-Za-z$₡₲/.]{1,4}\s*)?(\d[\d.,]*)/;
 
 function parseCalcLine(text, format) {
   if (typeof text !== "string") return null;
