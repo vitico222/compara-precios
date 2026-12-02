@@ -21,8 +21,8 @@
 const TOP_SETTINGS = {
   days: 7,
   minRecords: 3,
-  minStores: 2, //normal es:2 (está en 1 por periodo de prueba)
-  minUsers: 2, //normal es: 2 (está en 1 por periodo de prueba)
+  minStores: 2,
+  minUsers: 2,
   minSaving: 0.05,
   maxSaving: 0.6,
   outlierLow: 0.4,
@@ -122,6 +122,8 @@ function buildTopItems(receipts, catalogByName, settings) {
           state: receipt.state || "",
           date: receipt.date || "",
           key: item.standardName,
+          receiptId: receipt.id || "",
+          userId: receipt.userId || "",
         },
       });
     });

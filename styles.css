@@ -1871,3 +1871,196 @@ a.logo-container {
   padding: 0;
   word-break: break-word;
 }
+
+/* ========================================== */
+/* 18. REPORTAR, BORRAR Y MIS RECIBOS         */
+/* ========================================== */
+.site-links .site-link-btn {
+  padding: 0.4rem 0.2rem;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.site-links .site-link-btn:hover {
+  color: var(--accent-text);
+}
+
+/* La lista de "otros precios" ahora admite botones y un panel debajo de cada fila */
+.price-detail-others li {
+  display: block;
+}
+
+.other-offer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.other-offer-end {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: none;
+}
+
+.offer-actions {
+  margin-top: 0.7rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed #cfd8dc;
+}
+
+.offer-own {
+  display: block;
+  margin-bottom: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.offer-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid rgba(0, 168, 204, 0.5);
+  border-radius: 2rem;
+  background: #ffffff;
+  color: var(--primary-blue);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition-speed);
+}
+
+.offer-action:hover {
+  background: #eaf8fb;
+}
+
+.offer-action.danger,
+.offer-icon.danger {
+  border-color: rgba(192, 57, 43, 0.5);
+  color: #c0392b;
+}
+
+.offer-action.danger:hover {
+  background: #fdecea;
+}
+
+.offer-action:disabled,
+.offer-icon:disabled,
+.report-reason:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.offer-icon {
+  width: 1.9rem;
+  height: 1.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #cfd8dc;
+  border-radius: 50%;
+  background: #ffffff;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.offer-reported {
+  font-size: 0.8rem;
+  color: var(--saving-green);
+}
+
+.report-panel {
+  margin-top: 0.6rem;
+  padding: 0.7rem 0.8rem;
+  border-radius: 0.8rem;
+  background: #f1f6f8;
+}
+
+.report-panel p {
+  margin-bottom: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.report-reason {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #cfd8dc;
+  border-radius: 0.7rem;
+  background: #ffffff;
+  color: var(--text-color);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.report-reason:hover {
+  border-color: var(--accent-teal);
+}
+
+/* Pantalla "Mis recibos" */
+#view-mine {
+  max-width: 52rem;
+  margin: 0 auto;
+}
+
+.mine-note {
+  margin-bottom: 1rem;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.mine-note a {
+  color: var(--accent-text);
+}
+
+.mine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.mine-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid rgba(0, 168, 204, 0.2);
+  border-radius: var(--border-radius);
+  background: var(--card-bg);
+  box-shadow: var(--shadow-light);
+}
+
+.mine-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.mine-info strong {
+  font-size: 0.95rem;
+  line-height: 1.25;
+}
+
+.mine-info span {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.mine-total {
+  font-weight: 700;
+  color: var(--text-color);
+}

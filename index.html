@@ -247,6 +247,9 @@
         </div>
 
         <nav class="site-links" aria-label="Información del sitio">
+          <button type="button" class="site-link-btn" data-view="mine">
+            Mis recibos
+          </button>
           <a href="acerca.html">Acerca de</a>
           <a href="contacto.html">Contacto</a>
           <a href="privacidad.html">Privacidad</a>
@@ -496,6 +499,18 @@
           aria-label="Filtrar por categoría"
         ></div>
         <div id="top-results-container" aria-live="polite"></div>
+      </section>
+
+      <!-- VISTA 7: MIS RECIBOS (los que subí desde este dispositivo) -->
+      <section id="view-mine" class="app-view">
+        <div class="view-header-action">
+          <button type="button" data-view="home" class="btn-back">
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Volver al
+            inicio
+          </button>
+        </div>
+        <h2>Mis recibos</h2>
+        <div id="mine-results-container" aria-live="polite"></div>
       </section>
     </main>
 

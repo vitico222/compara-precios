@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.26";
+const APP_VERSION = "2026.11.27";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -55,6 +55,7 @@ const STORAGE = {
   currency: "cp_currency",
   locationName: "cp_location_name",
   shoppingList: "cp_shopping_list",
+  reports: "cp_reports",
 };
 
 const SCOPE_LABELS = {
@@ -63,7 +64,15 @@ const SCOPE_LABELS = {
   country: "en tu país",
 };
 
-const VALID_VIEWS = ["home", "scan", "compare", "list", "search", "top"];
+const VALID_VIEWS = [
+  "home",
+  "scan",
+  "compare",
+  "list",
+  "search",
+  "top",
+  "mine",
+];
 
 /* ========================================== */
 /* 2. UTILIDADES                              */
@@ -331,13 +340,17 @@ function switchView(viewId, { push = true } = {}) {
   }
   window.scrollTo({ top: 0 });
   if (viewId === "top") renderTopView();
+  if (viewId === "mine") renderMineView();
 }
 
 function showInitialView() {
   const hash = location.hash.replace("#", "");
-  switchView(["scan", "list", "search", "top"].includes(hash) ? hash : "home", {
-    push: false,
-  });
+  switchView(
+    ["scan", "list", "search", "top", "mine"].includes(hash) ? hash : "home",
+    {
+      push: false,
+    },
+  );
 }
 
 /* ========================================== */
@@ -956,6 +969,7 @@ function loadCommunityReceipts() {
       return snapshot.docs.map((doc) => {
         const data = doc.data();
         return {
+          id: doc.id,
           userId: data.userId || "",
           createdMs:
             data.createdAt && typeof data.createdAt.toMillis === "function"
@@ -1090,6 +1104,8 @@ async function fetchOffersForProduct(standardName) {
             date: data.date || "",
             cityKey: data.cityKey || "",
             stateKey: data.stateKey || "",
+            receiptId: doc.id,
+            userId: data.userId || "",
           });
         });
       });
@@ -1600,6 +1616,8 @@ function priceDetailHtml(detail) {
   const stores = bestPerEstablishment(detail.offers);
   const top = stores[0];
   const others = stores.slice(1, 5);
+  detail.shown = [top, ...others]; // los controles de reportar y borrar se refieren a estas ofertas
+  const uid = currentUserId();
   const place = [top.city, top.state].filter(Boolean).join(", ");
   const tags = [
     detail.basic && showsBasket() ? "★ Canasta básica" : "",
@@ -1623,6 +1641,7 @@ function priceDetailHtml(detail) {
       ${place ? `<div class="price-detail-row"><i class="fa-solid fa-city" aria-hidden="true"></i><span>${escapeHtml(place)}</span></div>` : ""}
       <div class="price-detail-row"><i class="fa-regular fa-clock" aria-hidden="true"></i><span>Registrado ${escapeHtml(daysAgoLabel(top.date))}${top.date ? ` (${escapeHtml(top.date)})` : ""}</span></div>
       ${top.key && top.key !== detail.title ? `<div class="price-detail-row"><i class="fa-solid fa-tag" aria-hidden="true"></i><span>Producto: ${escapeHtml(prettyProductName(top.key))}</span></div>` : ""}
+      ${offerActionsHtml(top, 0, uid, false)}
     </div>`;
   if (map) {
     html += `<a class="btn-3d primary-btn price-detail-map" href="${escapeHtml(map)}" target="_blank" rel="noopener noreferrer"><i class="fa-solid fa-diamond-turn-right" aria-hidden="true"></i> Cómo llegar</a>`;
@@ -1630,8 +1649,8 @@ function priceDetailHtml(detail) {
   if (others.length > 0) {
     html += `<h4 class="price-detail-sub">Otros precios encontrados</h4><ul class="price-detail-others">${others
       .map(
-        (offer) =>
-          `<li><span>${escapeHtml(storeLabel(offer))}${offer.city ? ` · ${escapeHtml(offer.city)}` : ""}</span><strong>${escapeHtml(formatMoney(offer.price))}</strong></li>`,
+        (offer, index) =>
+          `<li><div class="other-offer-row"><span>${escapeHtml(storeLabel(offer))}${offer.city ? ` · ${escapeHtml(offer.city)}` : ""}</span><span class="other-offer-end"><strong>${escapeHtml(formatMoney(offer.price))}</strong>${offerActionsHtml(offer, index + 1, uid, true)}</span></div>${reportPanelHtml(offer, index + 1, uid)}</li>`,
       )
       .join("")}</ul>`;
   }
@@ -1639,10 +1658,13 @@ function priceDetailHtml(detail) {
   return html;
 }
 
+let currentPriceDetailId = null;
+
 function openPriceDetail(id) {
   const detail = priceDetails.get(id);
   const modal = $("price-modal");
   if (!detail || !modal || detail.offers.length === 0) return;
+  currentPriceDetailId = id;
   $("price-modal-body").innerHTML = priceDetailHtml(detail);
   priceModalOpener = document.activeElement;
   modal.classList.remove("hidden");
@@ -2222,6 +2244,313 @@ async function renderTopView() {
 }
 
 /* ========================================== */
+/* 12 quater. REPORTAR, BORRAR Y "MIS RECIBOS" */
+/* ========================================== */
+// - Si un precio viene de un recibo TUYO, puedes borrar ese recibo (las reglas de Firestore solo lo
+//   permiten a quien lo subió, identificado por su sesión anónima).
+// - Si es de otra persona, puedes REPORTARLO: el reporte llega a la colección price_reports, que
+//   solo se lee desde la consola de Firebase. Nadie puede borrar el precio de otra persona.
+const REPORT_REASONS = [
+  { id: "precio", label: "El precio está mal" },
+  { id: "producto", label: "No es ese producto" },
+  { id: "comercio", label: "El comercio o la dirección están mal" },
+];
+
+const currentUserId = () =>
+  auth && auth.currentUser ? auth.currentUser.uid : "";
+
+// Resumen corto y estable del nombre del producto (FNV-1a), en base 36: solo letras minúsculas y números
+function keyHash(text) {
+  let hash = 0x811c9dc5;
+  const value = String(text || "");
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function readReportedIds() {
+  try {
+    const list = JSON.parse(storageGet(STORAGE.reports, "[]"));
+    return new Set(Array.isArray(list) ? list : []);
+  } catch {
+    return new Set();
+  }
+}
+const reportedIds = readReportedIds();
+
+function rememberReport(id) {
+  reportedIds.add(id);
+  storageSet(STORAGE.reports, JSON.stringify([...reportedIds].slice(-300)));
+}
+
+const reportIdFor = (offer, uid, productKey) =>
+  `${offer.receiptId}_${uid}_${keyHash(productKey)}`;
+
+/** @returns "sent" | "duplicate" | "error" */
+async function reportOffer(offer, productKey, reason) {
+  const user = await ensureAuth();
+  if (!user || !offer || !offer.receiptId) return "error";
+  const id = reportIdFor(offer, user.uid, productKey);
+  if (reportedIds.has(id)) return "duplicate";
+  try {
+    await db
+      .collection("price_reports")
+      .doc(id)
+      .set({
+        receiptId: offer.receiptId,
+        keyHash: keyHash(productKey),
+        productKey: String(productKey).slice(0, 160),
+        price: Number(offer.price),
+        establishment: String(offer.establishment || "Comercio local").slice(
+          0,
+          80,
+        ),
+        reason,
+        userId: user.uid,
+        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      });
+    rememberReport(id);
+    return "sent";
+  } catch (error) {
+    // Un segundo reporte del mismo precio es una edición del documento, y las reglas la rechazan
+    if (error && error.code === "permission-denied") {
+      rememberReport(id);
+      return "duplicate";
+    }
+    console.error("No se pudo enviar el reporte:", error);
+    return "error";
+  }
+}
+
+async function deleteMyReceipt(receiptId) {
+  const user = await ensureAuth();
+  if (!user || !receiptId) return false;
+  try {
+    await db.collection("community_receipts").doc(receiptId).delete();
+  } catch (error) {
+    console.error("No se pudo borrar el recibo:", error);
+    return false;
+  }
+  clearOffersCache(); // los precios y los nombres de la comunidad se vuelven a leer
+  return true;
+}
+
+// Botones junto a cada precio del detalle
+function offerActionsHtml(offer, index, uid, compact) {
+  if (!offer || !offer.receiptId) return "";
+  const own = Boolean(uid) && offer.userId === uid;
+  if (own) {
+    return compact
+      ? `<button type="button" class="offer-icon danger" data-offer-delete="${index}" aria-label="Borrar mi recibo"><i class="fa-regular fa-trash-can" aria-hidden="true"></i></button>`
+      : `<div class="offer-actions"><span class="offer-own">Este precio es de un recibo que subiste tú.</span><button type="button" class="offer-action danger" data-offer-delete="${index}"><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Borrar mi recibo</button></div>`;
+  }
+  const reported = reportedIds.has(
+    reportIdFor(offer, uid, currentDetailProductKey(offer)),
+  );
+  if (reported) {
+    return compact
+      ? '<span class="offer-reported" title="Ya lo reportaste">✓</span>'
+      : '<div class="offer-actions"><span class="offer-reported">✓ Ya reportaste este precio. Gracias.</span></div>';
+  }
+  return compact
+    ? `<button type="button" class="offer-icon" data-offer-report="${index}" aria-label="Reportar este precio"><i class="fa-regular fa-flag" aria-hidden="true"></i></button>`
+    : `<div class="offer-actions"><button type="button" class="offer-action" data-offer-report="${index}"><i class="fa-regular fa-flag" aria-hidden="true"></i> Reportar este precio</button></div>${reportPanelHtml(offer, index, uid)}`;
+}
+
+const currentDetailProductKey = (offer) => {
+  const detail = priceDetails.get(currentPriceDetailId);
+  return (offer && offer.key) || (detail && detail.title) || "";
+};
+
+// Motivos del reporte: se muestran al tocar "Reportar"
+function reportPanelHtml(offer, index, uid) {
+  if (!offer || !offer.receiptId || (uid && offer.userId === uid)) return "";
+  const buttons = REPORT_REASONS.map(
+    (reason) =>
+      `<button type="button" class="report-reason" data-report-index="${index}" data-report-reason="${reason.id}">${escapeHtml(reason.label)}</button>`,
+  ).join("");
+  return `<div class="report-panel hidden" data-report-panel="${index}"><p>¿Qué está mal?</p>${buttons}</div>`;
+}
+
+const confirmTimers = new WeakMap();
+
+// Confirmación en dos toques, sin ventanas emergentes: el primero cambia el texto, el segundo borra
+function needsSecondTap(button, confirmLabel) {
+  if (button.dataset.confirm === "1") {
+    clearTimeout(confirmTimers.get(button));
+    return false;
+  }
+  const original = button.innerHTML;
+  button.dataset.confirm = "1";
+  button.innerHTML = confirmLabel;
+  confirmTimers.set(
+    button,
+    setTimeout(() => {
+      button.innerHTML = original;
+      delete button.dataset.confirm;
+    }, 5000),
+  );
+  return true;
+}
+
+async function handlePriceModalAction(event) {
+  const detail = priceDetails.get(currentPriceDetailId);
+  if (!detail || !detail.shown) return;
+
+  const reportButton = event.target.closest("[data-offer-report]");
+  if (reportButton) {
+    const panel = $("price-modal-body").querySelector(
+      `[data-report-panel="${reportButton.dataset.offerReport}"]`,
+    );
+    if (panel) panel.classList.toggle("hidden");
+    return;
+  }
+
+  const reasonButton = event.target.closest("[data-report-reason]");
+  if (reasonButton) {
+    const offer = detail.shown[Number(reasonButton.dataset.reportIndex)];
+    const panel = reasonButton.closest(".report-panel");
+    panel.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    const result = await reportOffer(
+      offer,
+      (offer && offer.key) || detail.title,
+      reasonButton.dataset.reportReason,
+    );
+    if (result === "sent") {
+      panel.innerHTML = "<p>✓ Gracias. Revisaremos este precio.</p>";
+      showToast("Reporte enviado. ¡Gracias por ayudar!");
+    } else if (result === "duplicate") {
+      panel.innerHTML = "<p>✓ Ya habías reportado este precio. Gracias.</p>";
+    } else {
+      panel.querySelectorAll("button").forEach((b) => (b.disabled = false));
+      showToast("No se pudo enviar el reporte. Inténtalo de nuevo.");
+    }
+    return;
+  }
+
+  const deleteButton = event.target.closest("[data-offer-delete]");
+  if (deleteButton) {
+    if (needsSecondTap(deleteButton, "¿Seguro? Toca otra vez para borrar"))
+      return;
+    const offer = detail.shown[Number(deleteButton.dataset.offerDelete)];
+    deleteButton.disabled = true;
+    const ok = await deleteMyReceipt(offer && offer.receiptId);
+    if (ok) {
+      closePriceModal();
+      showToast("Recibo borrado.");
+      refreshAfterDataChange();
+    } else {
+      deleteButton.disabled = false;
+      showToast("No se pudo borrar el recibo. Inténtalo de nuevo.");
+    }
+  }
+}
+
+// Vuelve a dibujar la pantalla activa para que no muestre precios de un recibo ya borrado
+function refreshAfterDataChange() {
+  const active = document.querySelector(".app-view.active-view");
+  if (!active) return;
+  if (active.id === "view-top") renderTopView();
+  else if (active.id === "view-search") runProductSearch();
+  else if (active.id === "view-mine") renderMineView();
+}
+
+/* ---------- Pantalla "Mis recibos" ---------- */
+let mineRenderToken = 0;
+
+function mineReceiptFromDoc(doc) {
+  const data = doc.data();
+  return {
+    id: doc.id,
+    establishment: data.establishment || "Comercio local",
+    city: data.city || "",
+    date: data.date || "",
+    currency: data.currency || AppState.currency,
+    total: Number(data.total) || 0,
+    itemCount: Array.isArray(data.items) ? data.items.length : 0,
+    createdMs:
+      data.createdAt && typeof data.createdAt.toMillis === "function"
+        ? data.createdAt.toMillis()
+        : 0,
+  };
+}
+
+function mineHtml(receipts) {
+  const note =
+    '<p class="mine-note">Aquí ves los recibos que subiste desde este dispositivo y este navegador. Si cambias de teléfono o borras los datos del sitio, ya no podrás borrarlos desde aquí: escríbenos desde <a href="contacto.html">Contacto</a>.</p>';
+  if (receipts.length === 0) {
+    return `${note}<div class="top-empty card-3d"><div class="top-empty-icon"><i class="fa-solid fa-receipt" aria-hidden="true"></i></div><h3>Aún no has compartido recibos</h3><p>Cuando subas uno, aparecerá aquí y podrás borrarlo cuando quieras.</p><button type="button" class="btn-3d primary-btn" data-view="scan"><i class="fa-solid fa-camera" aria-hidden="true"></i> Subir mi recibo</button></div>`;
+  }
+  const cards = receipts
+    .map(
+      (
+        receipt,
+      ) => `<article class="mine-card" data-mine-id="${escapeHtml(receipt.id)}">
+        <div class="mine-info">
+          <strong>${escapeHtml(receipt.establishment)}</strong>
+          <span>${escapeHtml([receipt.date, receipt.city, `${receipt.itemCount} producto(s)`].filter(Boolean).join(" · "))}</span>
+          <span class="mine-total">${escapeHtml(`${receipt.total.toFixed(2)} ${receipt.currency}`)}</span>
+        </div>
+        <button type="button" class="offer-action danger" data-mine-delete="${escapeHtml(receipt.id)}"><i class="fa-regular fa-trash-can" aria-hidden="true"></i> Borrar</button>
+      </article>`,
+    )
+    .join("");
+  return `${note}<div class="mine-list">${cards}</div>`;
+}
+
+async function renderMineView() {
+  const container = $("mine-results-container");
+  if (!container) return;
+  const token = ++mineRenderToken;
+  container.innerHTML =
+    '<div class="top-skeleton short"></div><div class="top-skeleton short"></div>';
+
+  const user = await ensureAuth();
+  if (token !== mineRenderToken) return;
+  if (!user) {
+    container.innerHTML =
+      '<p class="section-subtitle">No se pudo iniciar la sesión. Revisa tu conexión e inténtalo de nuevo.</p>';
+    return;
+  }
+  let receipts = [];
+  try {
+    // Sin orderBy: así no hace falta crear un índice en Firebase; se ordena aquí
+    const snapshot = await db
+      .collection("community_receipts")
+      .where("userId", "==", user.uid)
+      .limit(100)
+      .get();
+    receipts = snapshot.docs.map(mineReceiptFromDoc);
+  } catch (error) {
+    console.error("No se pudieron leer tus recibos:", error);
+    if (token !== mineRenderToken) return;
+    container.innerHTML =
+      '<p class="section-subtitle">No se pudieron cargar tus recibos. Inténtalo de nuevo en un momento.</p>';
+    return;
+  }
+  if (token !== mineRenderToken) return;
+  receipts.sort((a, b) => b.createdMs - a.createdMs);
+  container.innerHTML = mineHtml(receipts);
+}
+
+async function handleMineAction(event) {
+  const button = event.target.closest("[data-mine-delete]");
+  if (!button) return;
+  if (needsSecondTap(button, "¿Seguro? Toca otra vez")) return;
+  button.disabled = true;
+  const ok = await deleteMyReceipt(button.dataset.mineDelete);
+  if (ok) {
+    showToast("Recibo borrado.");
+    renderMineView();
+  } else {
+    button.disabled = false;
+    showToast("No se pudo borrar el recibo. Inténtalo de nuevo.");
+  }
+}
+
+/* ========================================== */
 /* 13. EVENTOS E INICIALIZACIÓN               */
 /* ========================================== */
 function initEventListeners() {
@@ -2292,6 +2621,10 @@ function initEventListeners() {
       renderTopContent();
     });
   }
+  const priceBody = $("price-modal-body");
+  if (priceBody) priceBody.addEventListener("click", handlePriceModalAction);
+  const mineContainer = $("mine-results-container");
+  if (mineContainer) mineContainer.addEventListener("click", handleMineAction);
   const priceModal = $("price-modal");
   if (priceModal) {
     priceModal.addEventListener("click", (event) => {
