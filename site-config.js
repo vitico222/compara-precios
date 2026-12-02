@@ -10,7 +10,7 @@ const SITE = {
   owner: "Victor M. Sáa", // quién opera la app
   location: "Maracay, Venezuela", // ciudad y país desde donde la operas
   url: "https://comparaprecioshoy.netlify.app", // cuando compres tu dominio, cámbialo aquí
-  updated: "8 de noviembre de 2026", // fecha de la última revisión de la política
+  updated: "2 de diciembre de 2026", // fecha de la última revisión de la política
 };
 
 // --- A partir de aquí no hace falta editar ---
