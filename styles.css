@@ -1923,6 +1923,10 @@ a.logo-container {
 .offer-action {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.25;
   gap: 0.4rem;
   padding: 0.45rem 0.8rem;
   border: 1px solid rgba(0, 168, 204, 0.5);
@@ -2063,4 +2067,128 @@ a.logo-container {
 .mine-total {
   font-weight: 700;
   color: var(--text-color);
+}
+
+/* ========================================== */
+/* 19. PRESENTACIÓN, COMPARTIR E INSTALAR     */
+/* ========================================== */
+.home-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+  margin: 1.1rem 0 0.4rem;
+}
+
+.home-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 1.1rem;
+  border: 1px solid rgba(0, 168, 204, 0.5);
+  border-radius: 2rem;
+  background: #ffffff;
+  color: var(--primary-blue);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition-speed);
+}
+
+.home-action:hover {
+  background: #eaf8fb;
+  transform: translateY(-2px);
+}
+
+.onboarding {
+  position: relative;
+  max-width: 26rem;
+  padding-top: 2.6rem;
+  text-align: center;
+}
+
+.onboarding-skip {
+  position: absolute;
+  top: 0.8rem;
+  right: 1rem;
+  padding: 0.3rem 0.5rem;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.onboarding-icon {
+  width: 5rem;
+  height: 5rem;
+  margin: 0 auto 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--accent-teal), var(--primary-blue));
+  box-shadow: var(--shadow-3d);
+  color: #ffffff;
+  font-size: 2rem;
+}
+
+.onboarding h3 {
+  margin-bottom: 0.5rem;
+  font-size: 1.3rem;
+  color: var(--primary-blue);
+}
+
+.onboarding-text {
+  margin-bottom: 0.8rem;
+  line-height: 1.45;
+  color: var(--text-color);
+}
+
+.onboarding-tip {
+  margin-bottom: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 0.8rem;
+  background: #eaf8fb;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--primary-blue);
+}
+
+.onboarding-tip i {
+  margin-right: 0.3rem;
+  color: var(--accent-text);
+}
+
+.onboarding-dots {
+  display: flex;
+  justify-content: center;
+  gap: 0.45rem;
+  margin: 1rem 0;
+}
+
+.onboarding-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #cfd8dc;
+  transition: var(--transition-speed);
+}
+
+.onboarding-dot.active {
+  width: 1.4rem;
+  border-radius: 0.4rem;
+  background: var(--accent-teal);
+}
+
+.onboarding-actions {
+  display: flex;
+  gap: 0.6rem;
+}
+
+.onboarding-actions .btn-3d {
+  flex: 1;
+  margin-bottom: 0;
 }

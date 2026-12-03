@@ -246,7 +246,21 @@
           </button>
         </div>
 
+        <!-- Instalar y compartir la app -->
+        <div class="home-actions">
+          <button type="button" id="btn-install" class="home-action hidden">
+            <i class="fa-solid fa-download" aria-hidden="true"></i> Instalar app
+          </button>
+          <button type="button" class="home-action" data-share="1">
+            <i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Compartir
+            la app
+          </button>
+        </div>
+
         <nav class="site-links" aria-label="Información del sitio">
+          <button type="button" id="btn-how" class="site-link-btn">
+            ¿Cómo funciona?
+          </button>
           <button type="button" class="site-link-btn" data-view="mine">
             Mis recibos
           </button>
@@ -581,6 +595,42 @@
           <i class="fa-solid fa-xmark" aria-hidden="true"></i>
         </button>
         <div id="price-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Presentación de tres pasos (primera vez, y desde «¿Cómo funciona?») -->
+    <div id="onboarding-modal" class="modal-overlay hidden">
+      <div
+        class="modal-content card-3d onboarding"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="onboarding-title"
+      >
+        <button type="button" id="btn-skip-onboarding" class="onboarding-skip">
+          Saltar
+        </button>
+        <div id="onboarding-body"></div>
+        <div
+          id="onboarding-dots"
+          class="onboarding-dots"
+          aria-hidden="true"
+        ></div>
+        <div class="onboarding-actions">
+          <button
+            type="button"
+            id="btn-onboarding-back"
+            class="btn-3d secondary-btn hidden"
+          >
+            Atrás
+          </button>
+          <button
+            type="button"
+            id="btn-onboarding-next"
+            class="btn-3d primary-btn"
+          >
+            Siguiente
+          </button>
+        </div>
       </div>
     </div>
 

@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.27";
+const APP_VERSION = "2026.11.28";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -56,6 +56,7 @@ const STORAGE = {
   locationName: "cp_location_name",
   shoppingList: "cp_shopping_list",
   reports: "cp_reports",
+  onboarded: "cp_onboarded",
 };
 
 const SCOPE_LABELS = {
@@ -2116,6 +2117,7 @@ function topEmptyHtml(result) {
     <p>Para destacar un precio necesitamos, esta semana, al menos ${TOP_SETTINGS.minRecords} registros del mismo producto, de ${TOP_SETTINGS.minStores} comercios y ${TOP_SETTINGS.minUsers} personas distintas.</p>
     <p class="top-empty-count">Recibos de los últimos ${TOP_SETTINGS.days} días en tu ciudad: <strong>${result.cityReceiptCount}</strong></p>
     <button type="button" class="btn-3d primary-btn" data-view="scan"><i class="fa-solid fa-camera" aria-hidden="true"></i> Subir mi recibo</button>
+    <button type="button" class="btn-3d secondary-btn" data-share="1"><i class="fa-solid fa-share-nodes" aria-hidden="true"></i> Invitar a alguien</button>
   </div>`;
 }
 
@@ -2432,8 +2434,7 @@ async function handlePriceModalAction(event) {
 
   const deleteButton = event.target.closest("[data-offer-delete]");
   if (deleteButton) {
-    if (needsSecondTap(deleteButton, "¿Seguro? Toca otra vez para borrar"))
-      return;
+    if (needsSecondTap(deleteButton, "¿Seguro? Toca otra vez")) return;
     const offer = detail.shown[Number(deleteButton.dataset.offerDelete)];
     deleteButton.disabled = true;
     const ok = await deleteMyReceipt(offer && offer.receiptId);
@@ -2551,6 +2552,195 @@ async function handleMineAction(event) {
 }
 
 /* ========================================== */
+/* 12 quinquies. PRESENTACIÓN, COMPARTIR E INSTALAR */
+/* ========================================== */
+const ONBOARDING_SLIDES = [
+  {
+    icon: "fa-camera-retro",
+    title: "Escanea tu recibo",
+    text: "Fotografía el ticket de tu compra. Estíralo, ponlo de frente, con buena luz y que se vea completo.",
+    tip: "Tapa tu nombre, cédula o RIF antes de tomar la foto.",
+  },
+  {
+    icon: "fa-scale-balanced",
+    title: "Compara con la comunidad",
+    text: "Te mostramos dónde ese mismo producto está más barato, según los recibos que suben otras personas de tu ciudad.",
+  },
+  {
+    icon: "fa-star",
+    title: "Ahorra cada semana",
+    text: "Mira los precios destacados, arma tu lista de compras y busca cualquier producto. Mientras más recibos se comparten, mejores son los datos.",
+    tip: "Tú también ayudas: cada recibo que subes beneficia a tu ciudad.",
+  },
+];
+
+let onboardingStep = 0;
+let onboardingOnDone = null;
+let onboardingOpener = null;
+
+function onboardingSlideHtml(slide) {
+  return `<div class="onboarding-icon"><i class="fa-solid ${slide.icon}" aria-hidden="true"></i></div>
+    <h3 id="onboarding-title">${escapeHtml(slide.title)}</h3>
+    <p class="onboarding-text">${escapeHtml(slide.text)}</p>
+    ${slide.tip ? `<p class="onboarding-tip"><i class="fa-solid fa-lightbulb" aria-hidden="true"></i> ${escapeHtml(slide.tip)}</p>` : ""}`;
+}
+
+function renderOnboarding() {
+  const slide = ONBOARDING_SLIDES[onboardingStep];
+  const last = onboardingStep === ONBOARDING_SLIDES.length - 1;
+  $("onboarding-body").innerHTML = onboardingSlideHtml(slide);
+  $("onboarding-dots").innerHTML = ONBOARDING_SLIDES.map(
+    (_, index) =>
+      `<span class="onboarding-dot${index === onboardingStep ? " active" : ""}"></span>`,
+  ).join("");
+  $("btn-onboarding-next").textContent = last ? "¡Empezar!" : "Siguiente";
+  $("btn-onboarding-back").classList.toggle("hidden", onboardingStep === 0);
+  $("btn-skip-onboarding").classList.toggle("hidden", last);
+}
+
+function openOnboarding(onDone = null) {
+  const modal = $("onboarding-modal");
+  if (!modal) {
+    if (onDone) onDone();
+    return;
+  }
+  onboardingStep = 0;
+  onboardingOnDone = onDone;
+  onboardingOpener = document.activeElement;
+  renderOnboarding();
+  modal.classList.remove("hidden");
+  const next = $("btn-onboarding-next");
+  if (next) next.focus();
+}
+
+function closeOnboarding() {
+  const modal = $("onboarding-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  modal.classList.add("hidden");
+  storageSet(STORAGE.onboarded, "1"); // se muestra una sola vez; "¿Cómo funciona?" la vuelve a abrir
+  if (onboardingOpener && typeof onboardingOpener.focus === "function")
+    onboardingOpener.focus();
+  onboardingOpener = null;
+  const done = onboardingOnDone;
+  onboardingOnDone = null;
+  if (done) done();
+}
+
+function nextOnboarding() {
+  if (onboardingStep >= ONBOARDING_SLIDES.length - 1) {
+    closeOnboarding();
+    return;
+  }
+  onboardingStep += 1;
+  renderOnboarding();
+}
+
+function backOnboarding() {
+  if (onboardingStep === 0) return;
+  onboardingStep -= 1;
+  renderOnboarding();
+}
+
+// Primera vez: presentación y, después, la región. Quien ya usaba la app (ya tiene región
+// guardada) no necesita verla: se marca como vista y se sigue como siempre.
+function startFirstRun() {
+  if (storageGet(STORAGE.onboarded) === "1") {
+    checkRegionalConfig();
+    return;
+  }
+  if (hasRegionConfig()) {
+    storageSet(STORAGE.onboarded, "1");
+    checkRegionalConfig();
+    return;
+  }
+  openOnboarding(() => checkRegionalConfig());
+}
+
+/* ---------- Compartir la app ---------- */
+function buildSharePayload() {
+  const url = `${location.origin}${location.pathname}`.replace(
+    /index\.html$/,
+    "",
+  );
+  return {
+    title: "Compara Precios",
+    text: "Sube tu recibo de supermercado y descubre dónde está más barato en tu ciudad. 🛒",
+    url,
+  };
+}
+
+async function shareApp() {
+  const payload = buildSharePayload();
+  if (navigator.share) {
+    try {
+      await navigator.share(payload);
+      return;
+    } catch (error) {
+      if (error && error.name === "AbortError") return; // la persona cerró el menú de compartir
+    }
+  }
+  const message = `${payload.text} ${payload.url}`;
+  try {
+    await navigator.clipboard.writeText(message);
+    showToast("Mensaje copiado. Pégalo en WhatsApp o donde quieras.");
+    return;
+  } catch {
+    /* sin permiso para copiar: se abre WhatsApp */
+  }
+  window.open(
+    `https://wa.me/?text=${encodeURIComponent(message)}`,
+    "_blank",
+    "noopener",
+  );
+}
+
+/* ---------- Instalar la app ---------- */
+let deferredInstallPrompt = null;
+
+const isStandalone = () =>
+  Boolean(
+    (window.matchMedia &&
+      window.matchMedia("(display-mode: standalone)").matches) ||
+    navigator.standalone === true,
+  );
+
+const isIosDevice = () =>
+  /iphone|ipad|ipod/i.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+function updateInstallButton() {
+  const button = $("btn-install");
+  if (button) button.classList.toggle("hidden", isStandalone()); // ya instalada: no se ofrece
+}
+
+async function installApp() {
+  if (deferredInstallPrompt) {
+    const promptEvent = deferredInstallPrompt;
+    deferredInstallPrompt = null; // el navegador solo permite usarlo una vez
+    promptEvent.prompt();
+    try {
+      await promptEvent.userChoice;
+    } catch {
+      /* la persona cerró la ventana */
+    }
+    return;
+  }
+  if (isIosDevice()) {
+    showAlertModal(
+      "Instalar en iPhone o iPad",
+      "En Safari, toca el botón Compartir y elige «Añadir a la pantalla de inicio».",
+      "info",
+    );
+  } else {
+    showAlertModal(
+      "Instalar la app",
+      "Abre el menú de tu navegador (⋮) y elige «Instalar app» o «Añadir a la pantalla de inicio».",
+      "info",
+    );
+  }
+}
+
+/* ========================================== */
 /* 13. EVENTOS E INICIALIZACIÓN               */
 /* ========================================== */
 function initEventListeners() {
@@ -2558,12 +2748,40 @@ function initEventListeners() {
   document.addEventListener("click", (event) => {
     const viewTarget = event.target.closest("[data-view]");
     if (viewTarget) switchView(viewTarget.dataset.view);
+    if (event.target.closest("[data-share]")) shareApp();
   });
+
+  // Presentación, instalar y "¿Cómo funciona?"
+  const bind = (id, handler) => {
+    const element = $(id);
+    if (element) element.addEventListener("click", handler);
+  };
+  bind("btn-onboarding-next", nextOnboarding);
+  bind("btn-onboarding-back", backOnboarding);
+  bind("btn-skip-onboarding", closeOnboarding);
+  bind("btn-how", () => openOnboarding());
+  bind("btn-install", installApp);
+  window.addEventListener("beforeinstallprompt", (event) => {
+    event.preventDefault(); // en lugar del aviso automático, se ofrece el botón "Instalar app"
+    deferredInstallPrompt = event;
+    updateInstallButton();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    updateInstallButton();
+    showToast("¡App instalada!");
+  });
+  if (window.matchMedia) {
+    const standaloneQuery = window.matchMedia("(display-mode: standalone)");
+    if (standaloneQuery.addEventListener)
+      standaloneQuery.addEventListener("change", updateInstallButton);
+  }
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       closePriceModal();
       closeAlertModal();
+      closeOnboarding();
       if (hasRegionConfig()) closeRegionalModal();
       return;
     }
@@ -2692,7 +2910,8 @@ function initEventListeners() {
 function initApp() {
   loadStandardCatalog();
   initEventListeners();
-  checkRegionalConfig();
+  updateInstallButton();
+  startFirstRun(); // presentación la primera vez y, después, la región
   renderShoppingList();
   const versionLabel = $("app-version");
   if (versionLabel) versionLabel.textContent = `Versión ${APP_VERSION}`;
