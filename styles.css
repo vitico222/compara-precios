@@ -2192,3 +2192,24 @@ a.logo-container {
   flex: 1;
   margin-bottom: 0;
 }
+
+/* ========================================== */
+/* 20. PRECIO POR KILO, LITRO O UNIDAD        */
+/* ========================================== */
+.unit-price {
+  display: inline-block;
+  margin-left: 0.3rem;
+  padding: 0.05rem 0.5rem;
+  border-radius: 1rem;
+  background: rgba(0, 168, 204, 0.12);
+  color: var(--accent-text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.unit-price-inline {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}

@@ -84,7 +84,12 @@ function topMedian(values) {
 }
 
 // Convierte los recibos en una lista de productos con su mejor precio y su ahorro
-function buildTopItems(receipts, catalogByName, settings) {
+function buildTopItems(
+  receipts,
+  catalogByName,
+  settings,
+  canonicalOf = (key) => key,
+) {
   const newestFirst = [...receipts].sort((a, b) => b.createdMs - a.createdMs);
   const seen = new Set();
   const groups = new Map();
@@ -96,8 +101,11 @@ function buildTopItems(receipts, catalogByName, settings) {
       // Registros antiguos con cantidad > 1 y sin la marca "unit": no se sabe si el precio es unitario
       if (item.priceBasis !== "unit" && Number(item.quantity) > 1) return;
 
+      // El mismo producto escrito distinto en otras tiendas es un solo producto (ver product-units.js)
+      const productKey = canonicalOf(item.standardName);
+
       // Una persona cuenta una sola vez por producto y por día
-      const onceKey = `${receipt.userId}|${item.standardName}|${receipt.date}`;
+      const onceKey = `${receipt.userId}|${productKey}|${receipt.date}`;
       if (seen.has(onceKey)) return;
       seen.add(onceKey);
 
@@ -108,8 +116,8 @@ function buildTopItems(receipts, catalogByName, settings) {
         ? `sin-nombre|${receipt.userId}`
         : `${topNormalize(receipt.establishment)}|${topNormalize(receipt.address)}`;
 
-      if (!groups.has(item.standardName)) groups.set(item.standardName, []);
-      groups.get(item.standardName).push({
+      if (!groups.has(productKey)) groups.set(productKey, []);
+      groups.get(productKey).push({
         price,
         userId: receipt.userId,
         storeKey,
@@ -213,7 +221,33 @@ function computeTopPrices(receipts, region, options = {}) {
   ];
 
   for (const scope of scopes) {
-    const items = buildTopItems(scope.pool, catalogByName, settings);
+    // Nombres equivalentes de ESTA zona: se unen para que cuenten como un solo producto
+    let canonicalOf = (key) => key;
+    if (
+      options.canonicalize !== false &&
+      typeof buildVariantIndex === "function"
+    ) {
+      const keys = [];
+      const counts = new Map();
+      scope.pool.forEach((receipt) =>
+        (receipt.items || []).forEach((item) => {
+          if (!item.standardName) return;
+          keys.push(item.standardName);
+          counts.set(
+            item.standardName,
+            (counts.get(item.standardName) || 0) + 1,
+          );
+        }),
+      );
+      const index = buildVariantIndex(keys, counts);
+      canonicalOf = (key) => canonicalKeyOf(key, index);
+    }
+    const items = buildTopItems(
+      scope.pool,
+      catalogByName,
+      settings,
+      canonicalOf,
+    );
     if (items.length >= settings.minItems) {
       return {
         scope: scope.id,

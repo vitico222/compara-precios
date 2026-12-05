@@ -27,7 +27,7 @@ const auth = firebase.auth();
 // Versión de la app: se muestra al pie del inicio y se envía al servidor al analizar un recibo.
 // Súbela cada vez que publiques cambios; así, cuando alguien reporte un problema, se sabe qué
 // versión estaba usando.
-const APP_VERSION = "2026.11.28";
+const APP_VERSION = "2026.11.29";
 
 const SETTINGS = {
   // URL de tu Worker de Cloudflare (ver cloudflare/analyze-receipt-worker.js).
@@ -156,6 +156,31 @@ const round2 = (n) => Math.round(n * 100) / 100;
 // La "canasta básica" de este catálogo es la venezolana (adaptación de la del Cendas-FVM): solo en
 // Venezuela se llama así. En los demás países las mismas sugerencias se presentan como "frecuentes".
 const showsBasket = () => AppState.country === "VE";
+
+// Precio por kilo, litro o unidad: permite comparar presentaciones distintas. No se muestra cuando
+// el producto ya se vende por kilo o litro (sería repetir el mismo número) ni si no se conoce el tamaño.
+function unitPriceLabel(price, key) {
+  if (typeof unitPriceInfo !== "function") return "";
+  const info = unitPriceInfo(price, key);
+  if (!info || info.redundant) return "";
+  return `≈ ${info.value.toFixed(2)} ${AppState.currency}/${info.unit}`;
+}
+
+// Los nombres del catálogo o de la comunidad que son el mismo producto salen como un solo resultado
+function collapseVariantCandidates(candidates, index) {
+  if (typeof canonicalKeyOf !== "function" || !index) return candidates;
+  const merged = new Map();
+  candidates.forEach((candidate) => {
+    const name = canonicalKeyOf(candidate.name, index);
+    const previous = merged.get(name);
+    merged.set(name, {
+      name,
+      relevance: Math.max(previous?.relevance ?? 0, candidate.relevance),
+      basic: Boolean(previous?.basic || candidate.basic),
+    });
+  });
+  return [...merged.values()];
+}
 
 const formatMoney = (n) => `${Number(n).toFixed(2)} ${AppState.currency}`;
 const formatQuantity = (q) => String(Number(Number(q).toFixed(3)));
@@ -928,7 +953,12 @@ const offersCache = new Map();
 // Índice de los nombres de producto que ya existen en recibos de la comunidad. Sirve para
 // reconocer que "cer flips dulce de leche bo" (una tienda) y "cer flips dulce de leche
 // bolsa" (otra) son el mismo producto. Se carga una vez por sesión y se reutiliza.
-const communityKeyIndex = { promise: null, loadedAt: 0, keys: [] };
+const communityKeyIndex = {
+  promise: null,
+  loadedAt: 0,
+  keys: [],
+  variants: null,
+};
 // Recibos recientes de la comunidad: se leen una sola vez y sirven para el índice de nombres
 // de producto y para los precios destacados de la semana.
 const communityData = { promise: null, loadedAt: 0 };
@@ -1013,15 +1043,24 @@ function loadCommunityKeyIndex() {
     try {
       const receipts = await loadCommunityReceipts();
       const keys = new Set();
+      const counts = new Map();
       receipts.forEach((receipt) => {
         if (
           receipt.country !== AppState.country ||
           receipt.currency !== AppState.currency
         )
           return;
-        receipt.itemKeys.forEach((key) => keys.add(key));
+        receipt.itemKeys.forEach((key) => {
+          keys.add(key);
+          counts.set(key, (counts.get(key) || 0) + 1);
+        });
       });
       communityKeyIndex.keys = [...keys]; // la búsqueda de precios usa esta lista completa
+      // Qué nombres son el mismo producto escrito distinto (ver product-units.js)
+      communityKeyIndex.variants =
+        typeof buildVariantIndex === "function"
+          ? buildVariantIndex([...keys], counts)
+          : null;
       if (typeof Fuse === "undefined") return null;
       return new Fuse(
         [...keys].map((name) => ({ name })),
@@ -1045,6 +1084,19 @@ function loadCommunityKeyIndex() {
 }
 
 // Nombres parecidos ya guardados por la comunidad (sin repetir el mismo y con medidas compatibles)
+// Índice de nombres equivalentes (azucar konfit 1kg = azucar konfiti 1kg = ...)
+async function loadVariantIndex() {
+  await loadCommunityKeyIndex();
+  return communityKeyIndex.variants;
+}
+
+// Un nombre y todos los que son el mismo producto
+async function productVariants(name) {
+  return typeof variantsOf === "function"
+    ? variantsOf(name, await loadVariantIndex())
+    : [name];
+}
+
 // Todos los nombres de producto que aparecen en los recibos recientes de la comunidad
 async function loadCommunityKeyList() {
   await loadCommunityKeyIndex();
@@ -1068,17 +1120,21 @@ async function similarCommunityKeys(text, limit = 3) {
 }
 
 async function fetchOffersForProduct(standardName) {
-  const cacheKey = `${AppState.country}|${AppState.currency}|${standardName}`;
+  // El mismo producto escrito distinto en otras tiendas también cuenta (hasta 30 nombres)
+  const variants = await productVariants(standardName);
+  const variantSet = new Set(variants);
+  const cacheKey = `${AppState.country}|${AppState.currency}|${[...variants].sort().join("|")}`;
   if (offersCache.has(cacheKey)) return offersCache.get(cacheKey);
 
   const request = (async () => {
     try {
       await ensureAuth();
-      const snapshot = await db
-        .collection("community_receipts")
-        .where("itemKeys", "array-contains", standardName)
-        .limit(SETTINGS.maxOffersPerQuery)
-        .get();
+      const base = db.collection("community_receipts");
+      const query =
+        variants.length > 1
+          ? base.where("itemKeys", "array-contains-any", variants)
+          : base.where("itemKeys", "array-contains", standardName);
+      const snapshot = await query.limit(SETTINGS.maxOffersPerQuery).get();
 
       const offers = [];
       snapshot.forEach((doc) => {
@@ -1090,7 +1146,7 @@ async function fetchOffersForProduct(standardName) {
           return;
         if (!Array.isArray(data.items)) return;
         data.items.forEach((item) => {
-          if (item.standardName !== standardName) return;
+          if (!variantSet.has(item.standardName)) return;
           // Recibos guardados antes de marcar la base del precio: con cantidad > 1 no se sabe si
           // el precio era unitario o el total de la línea, así que no se usan.
           if (item.priceBasis !== "unit" && Number(item.quantity) > 1) return;
@@ -1105,6 +1161,7 @@ async function fetchOffersForProduct(standardName) {
             date: data.date || "",
             cityKey: data.cityKey || "",
             stateKey: data.stateKey || "",
+            key: item.standardName, // cómo aparecía en ESE recibo
             receiptId: doc.id,
             userId: data.userId || "",
           });
@@ -1637,6 +1694,7 @@ function priceDetailHtml(detail) {
     <div class="price-detail-best">
       <div class="price-detail-label">Mejor precio encontrado</div>
       <div class="price-detail-price">${escapeHtml(formatMoney(top.price))} <small>c/u</small></div>
+      ${unitPriceLabel(top.price, top.key || detail.title) ? `<div class="price-detail-row"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i><span>${escapeHtml(unitPriceLabel(top.price, top.key || detail.title))}</span></div>` : ""}
       <div class="price-detail-row"><i class="fa-solid fa-store" aria-hidden="true"></i><span>${escapeHtml(storeLabel(top))}</span></div>
       <div class="price-detail-row"><i class="fa-solid fa-location-dot" aria-hidden="true"></i><span>${address}</span></div>
       ${place ? `<div class="price-detail-row"><i class="fa-solid fa-city" aria-hidden="true"></i><span>${escapeHtml(place)}</span></div>` : ""}
@@ -1651,7 +1709,11 @@ function priceDetailHtml(detail) {
     html += `<h4 class="price-detail-sub">Otros precios encontrados</h4><ul class="price-detail-others">${others
       .map(
         (offer, index) =>
-          `<li><div class="other-offer-row"><span>${escapeHtml(storeLabel(offer))}${offer.city ? ` · ${escapeHtml(offer.city)}` : ""}</span><span class="other-offer-end"><strong>${escapeHtml(formatMoney(offer.price))}</strong>${offerActionsHtml(offer, index + 1, uid, true)}</span></div>${reportPanelHtml(offer, index + 1, uid)}</li>`,
+          `<li><div class="other-offer-row"><span>${escapeHtml(storeLabel(offer))}${offer.city ? ` · ${escapeHtml(offer.city)}` : ""}${
+            unitPriceLabel(offer.price, offer.key || detail.title)
+              ? `<small class="unit-price-inline">${escapeHtml(unitPriceLabel(offer.price, offer.key || detail.title))}</small>`
+              : ""
+          }</span><span class="other-offer-end"><strong>${escapeHtml(formatMoney(offer.price))}</strong>${offerActionsHtml(offer, index + 1, uid, true)}</span></div>${reportPanelHtml(offer, index + 1, uid)}</li>`,
       )
       .join("")}</ul>`;
   }
@@ -1722,19 +1784,31 @@ async function findBestOfferTiered(tiers, days = SETTINGS.listDays) {
 
 // Busca el mejor precio entre todos los nombres candidatos (ciudad, luego estado, luego país)
 async function findBestOffer(keys, days = SETTINGS.listDays) {
-  const lists = await Promise.all(
-    keys.map(async (key) => ({
-      key,
-      offers: await fetchOffersForProduct(key),
-    })),
-  );
+  // Dos nombres que son el mismo producto devuelven los mismos registros: se cuentan una sola vez
+  const seenOffers = new Set();
+  const lists = (
+    await Promise.all(
+      keys.map(async (key) => ({
+        key,
+        offers: await fetchOffersForProduct(key),
+      })),
+    )
+  ).map(({ key, offers }) => ({
+    key,
+    offers: offers.filter((offer) => {
+      const id = `${offer.receiptId}|${offer.key}|${offer.price}`;
+      if (seenOffers.has(id)) return false;
+      seenOffers.add(id);
+      return true;
+    }),
+  }));
   const totalOffers = lists.reduce((sum, item) => sum + item.offers.length, 0);
 
   for (const scope of ["city", "state", "country"]) {
     const pool = [];
     lists.forEach(({ key, offers }) => {
       filterOffers(offers, { scope, days }).forEach((offer) =>
-        pool.push({ ...offer, key }),
+        pool.push({ ...offer, key: offer.key || key }),
       );
     });
     if (pool.length > 0) {
@@ -1752,7 +1826,7 @@ async function findBestOffer(keys, days = SETTINGS.listDays) {
   if (totalOffers > 0) {
     const all = [];
     lists.forEach(({ key, offers }) =>
-      offers.forEach((offer) => all.push({ ...offer, key })),
+      offers.forEach((offer) => all.push({ ...offer, key: offer.key || key })),
     );
     stale = [...all].sort(
       (a, b) =>
@@ -1895,7 +1969,10 @@ async function runProductSearch() {
   // Candidatos: productos que aparecen en recibos de la comunidad (seguro tienen precios) y
   // variedades del catálogo (pueden tener registros más antiguos)
   const communityKeys = await loadCommunityKeyList();
-  let candidates = buildSearchCandidates(query, communityKeys);
+  let candidates = collapseVariantCandidates(
+    buildSearchCandidates(query, communityKeys),
+    await loadVariantIndex(),
+  );
   if (candidates.length === 0 && cleaned)
     candidates = [{ name: cleaned, relevance: 1, basic: false }];
   const basicNames = new Set(
@@ -1930,12 +2007,16 @@ async function runProductSearch() {
     html += resultCardHtml(
       name,
       `${basicNames.has(name) && showsBasket() ? "★ Canasta básica · " : ""}${offers.length} registro(s) · ${SCOPE_LABELS[scope]}`,
-      `📍 Mejor precio: <strong>${escapeHtml(formatMoney(best.price))}</strong> c/u en ${escapeHtml(storeLabel(best))}`,
+      `📍 Mejor precio: <strong>${escapeHtml(formatMoney(best.price))}</strong> c/u en ${escapeHtml(storeLabel(best))}${
+        unitPriceLabel(best.price, name)
+          ? ` <span class="unit-price">${escapeHtml(unitPriceLabel(best.price, name))}</span>`
+          : ""
+      }`,
       "",
       registerPriceDetail(
         {
           title: name,
-          offers: offers.map((offer) => ({ ...offer, key: name })),
+          offers: offers.map((offer) => ({ ...offer, key: offer.key || name })),
           scope,
           basic: basicNames.has(name),
         },
